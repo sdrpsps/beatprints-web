@@ -3,7 +3,7 @@ import LanguageDetector from "i18next-browser-languagedetector"
 import { initReactI18next } from "react-i18next"
 
 import { languageDetection } from "@/i18n/detection"
-import { homeContent, languageFromPath } from "@/i18n/home"
+import { languageFromPath } from "@/i18n/home"
 import {
   defaultLanguage,
   normalizeLanguage,
@@ -30,17 +30,11 @@ function syncDocumentLanguage(language: string) {
     : "noindex, follow")
 }
 
-// The unprefixed English homepage remains the crawlable entry point. Visitors
-// with another preference get an address that matches the language they see.
-const initialLanguage = normalizeLanguage(i18n.resolvedLanguage ?? i18n.language)
-if (window.location.pathname === "/" && initialLanguage !== "en") {
-  window.history.replaceState(null, "", `${homeContent[initialLanguage].path}${window.location.search}${window.location.hash}`)
-}
-syncDocumentLanguage(initialLanguage)
+// Keep the canonical homepage URL when the interface language is auto-detected.
+syncDocumentLanguage(i18n.resolvedLanguage ?? i18n.language)
 i18n.on("languageChanged", syncDocumentLanguage)
 window.addEventListener("popstate", () => {
-  const locale = languageFromPath(window.location.pathname)
-  void i18n.changeLanguage(locale ?? defaultLanguage)
+  void i18n.changeLanguage(languageFromPath(window.location.pathname))
 })
 
 export default i18n

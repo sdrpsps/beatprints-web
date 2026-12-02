@@ -8,6 +8,7 @@ import { createServer } from "vite"
 const server = await createServer({ server: { middlewareMode: true, ws: false }, appType: "custom" })
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
 const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator")
+const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document")
 const values = new Map()
 const storage = {
   getItem: (key) => values.get(key) ?? null,
@@ -51,6 +52,40 @@ try {
     assert.equal(languageFromPath(`/${language}/`), language)
   }
   assert.equal(languageFromPath("/unknown/"), undefined)
+
+  await detect("/", ["zh-CN"])
+  let robots = "index, follow"
+  const documentElement = { lang: "en" }
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      documentElement,
+      querySelector: () => ({ setAttribute: (_name, value) => { robots = value } }),
+    },
+  })
+  let onPopState
+  window.addEventListener = (event, callback) => {
+    if (event === "popstate") onPopState = callback
+  }
+  window.history = {
+    replaceState: (_state, _title, url) => {
+      window.location.pathname = new URL(url, "https://example.com").pathname
+    },
+  }
+  const { default: appLanguage } = await server.ssrLoadModule("/src/i18n/index.ts")
+  assert.equal(window.location.pathname, "/")
+  assert.equal(documentElement.lang, "zh-CN")
+  assert.match(robots, /^index, follow/)
+
+  window.location.pathname = "/ja/"
+  await appLanguage.changeLanguage("ja")
+  assert.equal(documentElement.lang, "ja")
+  assert.equal(robots, "noindex, follow")
+  window.location.pathname = "/"
+  onPopState()
+  assert.equal(documentElement.lang, "zh-CN")
+  assert.match(robots, /^index, follow/)
+
   const release = `<!-- release-summary:start -->
 <!-- release-summary:zh-TW:start -->
 ## 繁體中文
@@ -118,4 +153,6 @@ try {
   else delete globalThis.window
   if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator)
   else delete globalThis.navigator
+  if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument)
+  else delete globalThis.document
 }
