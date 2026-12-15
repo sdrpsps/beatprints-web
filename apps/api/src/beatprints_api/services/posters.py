@@ -13,7 +13,6 @@ from beatprints_api.models.poster import (
 from beatprints_api.models.response import ApiResponse
 from beatprints_api.services import catalog, lyrics, rendering
 
-
 _batch_response = TypeAdapter(ApiResponse[list[PosterImage]])
 
 
