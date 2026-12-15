@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.1](https://github.com/sdrpsps/beatprints-web/compare/v1.6.0...v1.6.1) (2026-12-15)
+
+
+### Performance Improvements
+
+* **api:** stream poster batches in completion order ([d70130c](https://github.com/sdrpsps/beatprints-web/commit/d70130c0cd6b962e8fd3246060134fe04558c01c))
+* **api:** stream poster batches in completion order ([54a0676](https://github.com/sdrpsps/beatprints-web/commit/54a06761f9a907227bf7c7a0e5fc23e7e8a55fc2))
+
 ## [1.6.0](https://github.com/sdrpsps/beatprints-web/compare/v1.5.0...v1.6.0) (2026-12-15)
 
 
