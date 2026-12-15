@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/sdrpsps/beatprints-web/compare/v1.5.0...v1.6.0) (2026-12-15)
+
+
+### Features
+
+* **api:** generate multi-theme poster batches with automatic concurrency limits ([1e1f7fa](https://github.com/sdrpsps/beatprints-web/commit/1e1f7fa3a065a42f24091cc8a61b8cbb92aac016))
+
 ## [1.5.0](https://github.com/sdrpsps/beatprints-web/compare/v1.4.1...v1.5.0) (2026-11-17)
 
 
