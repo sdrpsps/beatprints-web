@@ -221,6 +221,10 @@ contains `theme` and the PNG's `base64` string for each result, in request or `G
 order. Optional `concurrency` limits parallel renders within the batch to a positive integer,
 capped by `MAX_CONCURRENT_JOBS` (default `auto`).
 
+Add `"stream": true` alongside `themes` to receive `application/x-ndjson` in completion order.
+Read one JSON object per line. On `code: 0`, display the PNG from `data.base64` for
+`data.theme`. A nonzero code reports a failure for that theme and the stream continues.
+
 For direct track poster requests, omitting both `lyrics` and `lyrics_range` selects the first four
 non-empty lines from the default lyrics source for a non-instrumental track; fewer than four
 available lines produce an upstream error. Explicit `lyrics` takes precedence, and `lyrics: ""`

@@ -211,6 +211,10 @@ POST /v1/posters/album
 `GET /v1/themes` 的順序回傳，每項包含 `theme` 和 PNG 的 `base64` 字串。
 可用正整數 `concurrency` 限制同一批次的並行數，上限為每個程序的 `MAX_CONCURRENT_JOBS`（預設 `auto`）。
 
+搭配 `themes` 傳入 `"stream": true` 可依完成順序逐行接收 `application/x-ndjson`。
+每行對應一個主題，`code` 為 0 時即可解碼 `data.base64` 並顯示 `data.theme` 對應的 PNG。
+非零代碼表示該主題失敗，其他主題會繼續回傳。
+
 直接請求單曲海報時，若未提供 `lyrics` 和 `lyrics_range`，非純音樂會從預設歌詞來源選取前四行非空歌詞；可用歌詞不足四行時會回傳上游錯誤。明確提供的 `lyrics` 優先，`lyrics: ""` 表示不顯示歌詞；明確提供的 `lyrics_range` 必須選出恰好四行。
 
 支援地區的整合可透過 `GET /v1/capabilities` 查詢來源與目標各自支援的地區。呼叫方應從搜尋到生成海報持續保留所選來源地區；來源與 QR 目的地地區彼此獨立，省略時預設為 `US`。各步驟的參數與範例見[地區工作流程](../apps/api/README.md#音乐平台)。

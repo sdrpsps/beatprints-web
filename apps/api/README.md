@@ -65,7 +65,7 @@ src/beatprints_api/
 共享的 Spotify 和 Apple Music 客户端分别位于 `integrations/spotify_client.py` 和
 `integrations/apple_music_client.py`，不包含注册逻辑。
 
-所有 JSON 响应（包括批量海报和错误响应）都采用统一结构。
+所有 JSON 响应与 NDJSON 流中的每一行都采用统一结构。
 
 ```json
 {
@@ -80,7 +80,7 @@ src/beatprints_api/
 `code` 为 `0` 表示成功；错误使用非零业务码，`data` 在无附加信息时为 `null`。
 Pydantic 请求校验错误会在 `data.errors` 中提供字段级详情。所有响应都带有
 `X-Request-ID` 和 `X-Process-Time` 响应头，其中 `X-Process-Time` 是本次请求在应用内
-处理所用的整数毫秒数。
+处理所用的整数毫秒数。流式请求计时到首行就绪。
 
 ## Docker 服务器部署
 
@@ -226,11 +226,11 @@ curl -X POST http://localhost:8000/v1/posters/album \
 
 - 单张使用 `theme`（默认 `Light`），直接返回 PNG。
 - 批量时移除 `theme`，传入非空且不重复的 `themes` 数组，或使用 `"themes": "all"`。
-  结果依次按数组顺序或 `GET /v1/themes` 返回的顺序排列。只指定一个主题也返回 JSON。
+  默认结果依次按数组顺序或 `GET /v1/themes` 返回的顺序排列。只指定一个主题也返回 JSON。
 - `concurrency` 是可选的批内并发上限，只接受正整数。省略时使用服务端上限。
   单张和批量请求共享同一进程的渲染名额，传入更大的值也不会超过服务端上限。
 - 主题名区分大小写。重复、未知主题或同时指定 `theme` 和 `themes` 会返回 HTTP 422。
-  任一主题失败时整批返回 JSON 错误，不返回部分图片。
+  默认模式下任一主题失败时整批返回 JSON 错误。
 
 以下请求生成三个主题。将 `themes` 的值改为 `"all"` 即可生成全部主题。
 
@@ -261,6 +261,39 @@ if response["code"] != 0:
 for item in response["data"]:
     Path(f"{item['theme']}.png").write_bytes(base64.b64decode(item["base64"], validate=True))
 ```
+
+### 按完成顺序逐张接收海报
+
+在歌曲或专辑批量请求里加上 `"stream": true`，即可在每个主题完成时收到一行
+`application/x-ndjson`。下面的示例使用 `curl -N` 关闭客户端输出缓冲。
+
+```bash
+curl -N --fail-with-body http://localhost:8000/v1/posters/track \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $API_KEY" \
+  -d '{
+    "provider": "spotify",
+    "catalog_id": "7lp5evZr7qEDwlv5PS8b6i",
+    "themes": ["Light", "Dark", "Nord"],
+    "stream": true,
+    "concurrency": 2,
+    "lyrics": ""
+  }'
+```
+
+`stream` 默认为 `false`。启用时必须提供 `themes`，可传主题数组或 `"all"`。
+校验、鉴权、资料或封面获取等公共步骤失败时，接口返回相应的 HTTP 错误状态和 JSON 错误体。
+流开始后 HTTP 状态为 200，每个主题对应一行，以换行符分隔。下例省略了大部分 Base64 内容。
+
+```jsonl
+{"code":0,"data":{"theme":"Dark","base64":"iVBORw0KGgo..."},"message":"success"}
+{"code":50200,"data":{"theme":"Light"},"message":"code unavailable"}
+{"code":0,"data":{"theme":"Nord","base64":"iVBORw0KGgo..."},"message":"success"}
+```
+
+客户端按 UTF-8 逐行解析。一行可能跨多个网络分块。用 `data.theme` 识别主题，
+`code=0` 时立即解码 `data.base64` 并展示 PNG。非零码表示该主题失败，原因见
+`message`，继续读取后续行即可。流正常结束时，每个请求的主题都应收到一次结果。
 
 ## 3. 直接传完整信息
 
@@ -416,7 +449,8 @@ Spotify 海报分支会保持封面原有构图和色彩。只有明确提供 `q
 - `POST /v1/posters/track`
 - `POST /v1/posters/album`
 
-两个生成接口单张成功时返回 `image/png`，批量成功时返回 `application/json`，失败时返回统一 JSON 错误体。每个请求使用独立
+两个生成接口单张成功时返回 `image/png`，批量默认返回 `application/json`，
+启用流式批量时返回 `application/x-ndjson`。每个请求使用独立
 临时目录，响应完成后不会在服务端留下生成图片。远程封面限制为公网 HTTP(S) 地址、
 JPEG/PNG/WebP 格式和 15 MB。
 

@@ -231,6 +231,10 @@ POST /v1/posters/album
 `GET /v1/themes` 的顺序返回，每项包含 `theme` 和 PNG 的 `base64` 字符串。
 可用正整数 `concurrency` 限制批内并发，最高为每进程的 `MAX_CONCURRENT_JOBS`（默认 `auto`）。
 
+搭配 `themes` 传入 `"stream": true` 可按完成顺序逐行接收 `application/x-ndjson`。
+每行对应一个主题，`code` 为 0 时即可解码 `data.base64` 并显示 `data.theme` 对应的 PNG。
+非零码表示该主题失败，其他主题继续返回。
+
 直接请求单曲海报时，如果既未提供 `lyrics` 也未提供 `lyrics_range`，非纯音乐会从默认歌词来源
 选取前四行非空歌词；可用歌词不足四行时返回上游错误。显式 `lyrics` 优先，`lyrics: ""` 表示不显示
 歌词；显式 `lyrics_range` 必须选出恰好四行。

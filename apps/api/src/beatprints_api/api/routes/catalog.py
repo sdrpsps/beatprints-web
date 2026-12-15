@@ -116,7 +116,7 @@ async def platform_match_options(
 @router.get(
     "/themes",
     summary="获取海报主题",
-    description='按批量生成 themes="all" 的顺序返回歌曲和专辑海报都支持的主题名称。',
+    description='按 themes="all" 默认批量响应的顺序列出歌曲和专辑海报主题。流式响应按完成顺序返回。',
     response_model=ApiResponse[ThemesData],
     responses={401: ERROR_RESPONSES[401]},
 )
