@@ -21,7 +21,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         description=(
             "通过可切换的音乐平台和歌词来源自动补全资料，或使用调用方提供的完整资料，"
             "生成 BeatPrints 风格的歌曲与专辑 PNG 海报。\n\n"
-            "除 PNG 成功响应外，JSON 响应统一使用 code、data、message 结构。"
+            "单张返回 PNG，指定 themes 批量生成时返回 Base64 PNG 数组。JSON 响应统一使用 code、data、message 结构。"
         ),
         openapi_tags=[
             {"name": "System", "description": "服务状态检查。"},

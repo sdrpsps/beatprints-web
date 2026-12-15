@@ -139,12 +139,11 @@ docker compose up -d --build
 docker compose logs -f beatprints-api
 ```
 
-We recommend using Nginx, Caddy, or Traefik as a reverse proxy targeting container port `8000`. Rendering a `2280 × 3480` high-resolution poster consumes significant memory; for a server with 1 GB RAM, we recommend keeping the default concurrency settings:
+We recommend using Nginx, Caddy, or Traefik as a reverse proxy targeting container port `8000`.
 
-```dotenv
-WEB_CONCURRENCY=1
-MAX_CONCURRENT_JOBS=1
-```
+At startup the API sizes each worker's render pool from CPU, memory and worker count,
+including container limits. With one worker, one CPU and 1 GiB of memory, it allows two
+concurrent renders. Remove any old `MAX_CONCURRENT_JOBS=1` override to enable automatic sizing.
 
 ### Authentication
 
@@ -163,7 +162,7 @@ Key environment variables are documented in [`.env.example`](.env.example):
 | `CORS_ORIGINS` | Allowed CORS origins, comma-separated | Blank |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Enable Spotify search and metadata | Blank |
 | `METADATA_CACHE_TTL_SECONDS` | Metadata cache expiration time in seconds | `600` |
-| `MAX_CONCURRENT_JOBS` | Maximum concurrent poster rendering jobs per worker | `1` |
+| `MAX_CONCURRENT_JOBS` | Maximum concurrent poster rendering jobs per worker | `auto` |
 
 ## Project Structure
 
@@ -194,7 +193,7 @@ Further reading:
 
 ## API Overview
 
-Except for poster rendering endpoints that directly return `image/png`, all JSON responses follow a consistent envelope:
+All JSON responses use the same envelope.
 
 ```json
 {
@@ -215,6 +214,12 @@ GET  /v1/platform-links/{platform}/resolve
 POST /v1/posters/track
 POST /v1/posters/album
 ```
+
+Both poster endpoints return one PNG for `theme` (default `Light`). For a batch, replace
+`theme` with `"themes": ["Light", "Nord"]` or `"themes": "all"`. The JSON `data` array
+contains `theme` and the PNG's `base64` string for each result, in request or `GET /v1/themes`
+order. Optional `concurrency` limits parallel renders within the batch to a positive integer,
+capped by `MAX_CONCURRENT_JOBS` (default `auto`).
 
 For direct track poster requests, omitting both `lyrics` and `lyrics_range` selects the first four
 non-empty lines from the default lyrics source for a non-instrumental track; fewer than four

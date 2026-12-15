@@ -1,4 +1,3 @@
-from beatprints_api.integrations.region import use_region
 import asyncio
 import logging
 import time
@@ -17,8 +16,10 @@ from beatprints_api.exceptions import (
     UpstreamError,
     UpstreamServiceError,
 )
+from beatprints_api.integrations.region import use_region
 from beatprints_api.logging import log_event
 from beatprints_api.models import ApiResponse, AlbumPosterRequest, TrackPosterRequest
+from beatprints_api.models.poster import PosterImage
 from beatprints_api.services import posters as poster_service
 from beatprints_api.services.rendering import PosterResult
 
@@ -47,6 +48,14 @@ TRACK_EXAMPLES = {
             "source_region": "JP",
             "theme": "Light",
             "accent": True,
+        },
+    },
+    "batch": {
+        "summary": "批量生成指定主题，返回 Base64 PNG 数组",
+        "value": {
+            "provider": "spotify",
+            "catalog_id": "7lp5evZr7qEDwlv5PS8b6i",
+            "themes": ["Light", "Dark", "Nord"],
         },
     },
     "spotify_qr_auto": {
@@ -130,6 +139,15 @@ ALBUM_EXAMPLES = {
             "indexing": True,
         },
     },
+    "batch": {
+        "summary": "批量生成全部主题，返回 Base64 PNG 数组",
+        "value": {
+            "provider": "spotify",
+            "catalog_id": "614LGcMwiEpyQ5SVg6S5Im",
+            "themes": "all",
+            "concurrency": 2,
+        },
+    },
     "spotify_qr_auto": {
         "summary": "显示 Spotify 二维码，自动使用源链接",
         "description": (
@@ -188,7 +206,26 @@ ALBUM_EXAMPLES = {
 }
 
 
-def _image_response(
+POSTER_RESPONSES = {
+    200: {
+        "description": (
+            "单张返回 PNG。指定 themes 时返回 JSON，data 数组每项含 theme 和 base64。"
+            "只有明确提供 qr_platform 时，图片左下角才包含对应平台的主题色二维码。"
+        ),
+        "model": ApiResponse[list[PosterImage]],
+        "content": {"image/png": {}},
+    },
+    **ERROR_RESPONSES,
+}
+BATCH_DESCRIPTION = (
+    "\n\n单张使用 `theme`（默认 Light）。批量时改用 `themes`，传不重复的主题数组"
+    '或 `"all"`，按指定顺序或 `GET /v1/themes` 顺序返回 Base64 PNG 数组。'
+    "默认按服务启动时自动计算或手动配置的上限并发渲染。可用正整数 `concurrency` 降低批内并发。"
+    "任一主题失败时返回 JSON 错误，不返回部分结果。"
+)
+
+
+def _poster_response(
     result: tuple[bytes, str] | PosterResult,
     queue_ms: float,
 ) -> Response:
@@ -203,13 +240,20 @@ def _image_response(
     server_timing = ", ".join(
         f"{name};dur={duration:.0f}" for name, duration in timings.items()
     )
+    if filename is None:
+        return Response(
+            content=content,
+            media_type="application/json",
+            headers={"Server-Timing": server_timing},
+        )
+
     safe_filename = (
         filename
         if filename.isascii() and all(character not in '"\\;' for character in filename)
         else "beatprints-poster.png"
     )
     content_disposition = (
-        f'inline; filename="{safe_filename}"; ' f"filename*=UTF-8''{quote(filename)}"
+        f"inline; filename=\"{safe_filename}\"; filename*=UTF-8''{quote(filename)}"
     )
     return Response(
         content=content,
@@ -246,7 +290,7 @@ async def _generate(
         "Poster generated",
         poster_type="track" if isinstance(request, TrackPosterRequest) else "album",
         provider=request.provider,
-        theme=request.theme,
+        theme=request.themes or request.theme,
         qr_platform=request.qr_platform or "none",
         response_bytes=(
             len(result.content) if isinstance(result, PosterResult) else len(result[0])
@@ -254,7 +298,7 @@ async def _generate(
         queue_ms=round(queue_ms),
         timings_ms={name: round(duration) for name, duration in timings.items()},
     )
-    return _image_response(result, queue_ms)
+    return _poster_response(result, queue_ms)
 
 
 @router.post(
@@ -267,17 +311,9 @@ async def _generate(
         "`provider` 只控制元数据来源；`qr_platform` 单独控制"
         "左下角显示哪个音乐平台。未提供 `qr_platform` 时不显示平台标识或二维码。"
         "每张海报最多显示一个二维码，平台标记与二维码使用海报主题色。"
+        + BATCH_DESCRIPTION
     ),
-    responses={
-        200: {
-            "description": (
-                "生成成功，响应体是 PNG 图片。只有请求明确提供 qr_platform 时，"
-                "图片左下角才包含对应平台的主题色二维码。"
-            ),
-            "content": {"image/png": {}},
-        },
-        **ERROR_RESPONSES,
-    },
+    responses=POSTER_RESPONSES,
     response_class=Response,
 )
 async def track_poster(
@@ -307,17 +343,9 @@ async def track_poster(
         "`provider` 只控制元数据来源；`qr_platform` 单独控制"
         "左下角显示哪个音乐平台。未提供 `qr_platform` 时不显示平台标识或二维码。"
         "每张海报最多显示一个二维码，平台标记与二维码使用海报主题色。"
+        + BATCH_DESCRIPTION
     ),
-    responses={
-        200: {
-            "description": (
-                "生成成功，响应体是 PNG 图片。只有请求明确提供 qr_platform 时，"
-                "图片左下角才包含对应平台的主题色二维码。"
-            ),
-            "content": {"image/png": {}},
-        },
-        **ERROR_RESPONSES,
-    },
+    responses=POSTER_RESPONSES,
     response_class=Response,
 )
 async def album_poster(

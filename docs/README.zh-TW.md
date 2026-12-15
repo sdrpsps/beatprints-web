@@ -131,12 +131,10 @@ docker compose up -d --build
 docker compose logs -f beatprints-api
 ```
 
-建議使用 Nginx、Caddy 或 Traefik 反向代理到容器的 `8000` 連接埠。產生 `2280 × 3480` 高清海報會消耗較多記憶體；1 GB 記憶體的伺服器建議保持以下預設並行設定：
+建議使用 Nginx、Caddy 或 Traefik 反向代理到容器的 `8000` 連接埠。
 
-```dotenv
-WEB_CONCURRENCY=1
-MAX_CONCURRENT_JOBS=1
-```
+API 啟動時會依 CPU、記憶體和程序數自動計算每個程序的算圖並行上限，並考量容器資源限制。
+單程序、單核心、1 GiB 記憶體時最多同時產生兩張。舊部署請移除 `MAX_CONCURRENT_JOBS=1` 以啟用自動模式。
 
 ### 驗證
 
@@ -155,7 +153,7 @@ MAX_CONCURRENT_JOBS=1
 | `CORS_ORIGINS` | 允許的前端來源，多個值以逗號分隔 | 留空 |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | 啟用 Spotify 搜尋與資料取得 | 留空 |
 | `METADATA_CACHE_TTL_SECONDS` | 資料快取時間（秒） | `600` |
-| `MAX_CONCURRENT_JOBS` | 每個程序同時生成海報的最大工作數 | `1` |
+| `MAX_CONCURRENT_JOBS` | 每個程序同時生成海報的最大工作數 | `auto` |
 
 ## 專案結構
 
@@ -186,7 +184,7 @@ MAX_CONCURRENT_JOBS=1
 
 ## API 概覽
 
-除直接回傳 `image/png` 的海報生成端點外，所有 JSON 回應都使用相同格式：
+所有 JSON 回應都使用以下格式。
 
 ```json
 {
@@ -207,6 +205,11 @@ GET  /v1/platform-links/{platform}/resolve
 POST /v1/posters/track
 POST /v1/posters/album
 ```
+
+歌曲和專輯端點使用 `theme` 時回傳單張 PNG，預設主題為 `Light`。批次產生時，將 `theme` 換成
+`"themes": ["Light", "Nord"]` 或 `"themes": "all"`。JSON 的 `data` 陣列依照請求或
+`GET /v1/themes` 的順序回傳，每項包含 `theme` 和 PNG 的 `base64` 字串。
+可用正整數 `concurrency` 限制同一批次的並行數，上限為每個程序的 `MAX_CONCURRENT_JOBS`（預設 `auto`）。
 
 直接請求單曲海報時，若未提供 `lyrics` 和 `lyrics_range`，非純音樂會從預設歌詞來源選取前四行非空歌詞；可用歌詞不足四行時會回傳上游錯誤。明確提供的 `lyrics` 優先，`lyrics: ""` 表示不顯示歌詞；明確提供的 `lyrics_range` 必須選出恰好四行。
 

@@ -3,6 +3,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from beatprints_api.concurrency import automatic_job_limit
+
 
 def _project_root() -> Path | None:
     for directory in Path(__file__).resolve().parents:
@@ -70,6 +72,8 @@ def load_settings() -> Settings:
         for origin in os.getenv("CORS_ORIGINS", "").split(",")
         if origin.strip()
     )
+    workers = _integer("WEB_CONCURRENCY", 1)
+    job_limit = os.getenv("MAX_CONCURRENT_JOBS", "").strip().lower()
     return Settings(
         api_key=os.getenv("API_KEY") or None,
         cors_origins=origins,
@@ -79,9 +83,13 @@ def load_settings() -> Settings:
         spotify_client_secret=os.getenv("SPOTIFY_CLIENT_SECRET") or None,
         wechat_qr_base_url=(os.getenv("WECHAT_QR_BASE_URL") or "").strip().rstrip("/")
         or None,
-        max_concurrent_jobs=_integer("MAX_CONCURRENT_JOBS", 1),
+        max_concurrent_jobs=(
+            automatic_job_limit(workers)
+            if job_limit in {"", "auto"}
+            else _integer("MAX_CONCURRENT_JOBS", 1)
+        ),
         port=_integer("PORT", 8000),
-        workers=_integer("WEB_CONCURRENCY", 1),
+        workers=workers,
         build_version=(os.getenv("BEATPRINTS_VERSION") or _version_file()).removeprefix(
             "v"
         ),
