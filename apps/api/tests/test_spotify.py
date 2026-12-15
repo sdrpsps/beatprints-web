@@ -293,9 +293,8 @@ def test_no_qr_platform_means_no_selected_link() -> None:
 def test_rendering_hides_platform_area_without_manual_selection() -> None:
     original = rendering.beatprints_image.scannable
 
-    with rendering.provider_rendering(None, None):
-        image = rendering.beatprints_image.scannable("Light")
-        assert image.getbbox() is None
+    image = rendering.scannable_renderer(None)("Light")
+    assert image.getbbox() is None
 
     assert rendering.beatprints_image.scannable is original
 

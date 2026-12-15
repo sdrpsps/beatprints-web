@@ -1,5 +1,3 @@
-from beatprints_api.integrations.region import use_region
-
 """Poster rendering, artwork safety checks, and destination-code composition."""
 
 import atexit
@@ -7,9 +5,12 @@ import ipaddress
 import socket
 import tempfile
 import threading
-from contextlib import contextmanager
+from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import batched
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -19,18 +20,23 @@ from PIL import Image, ImageDraw
 
 from BeatPrints import image as beatprints_image, poster, write
 from BeatPrints.utils import filename as poster_filename
+from beatprints_api.config import settings
 from beatprints_api.exceptions import UpstreamError
 from beatprints_api.integrations.catalog import get_catalog_adapter
 from beatprints_api.integrations.destinations import (
     DestinationAdapter,
     get_destination_adapter,
 )
+from beatprints_api.integrations.destinations.base import Scannable
 from beatprints_api.integrations.destinations.scannable import (
     empty_scannable,
     fallback_scannable,
 )
+from beatprints_api.integrations.region import use_region
 from beatprints_api.models.poster import (
+    THEMES,
     AlbumPosterRequest,
+    PosterImage,
     PosterPlatformLinks,
     TrackPosterRequest,
 )
@@ -95,23 +101,30 @@ cover_client = httpx.Client(
     headers={"User-Agent": "BeatPrints-API/0.1"},
 )
 atexit.register(cover_client.close)
-rendering_lock = threading.Lock()
+
+# Single PNGs and every theme in every batch share the same per-process budget.
+_render_pool = ThreadPoolExecutor(max_workers=settings.max_concurrent_jobs)
 
 
 @dataclass(frozen=True)
 class PosterResult:
     content: bytes
-    filename: str
+    filename: str | None
     timings_ms: dict[str, float]
 
 
 _uncached_font = write.font
 _uncached_check_glyph = write._check_glyph
+_fonts = threading.local()
 
 
-@lru_cache(maxsize=3)
 def _cached_font(weight: str):
-    return _uncached_font(weight)
+    # Font objects can lazily load glyphs. Keep each worker's instances private.
+    if not hasattr(_fonts, "by_weight"):
+        _fonts.by_weight = {}
+    if weight not in _fonts.by_weight:
+        _fonts.by_weight[weight] = _uncached_font(weight)
+    return _fonts.by_weight[weight]
 
 
 @lru_cache(maxsize=4096)
@@ -121,8 +134,6 @@ def _cached_check_glyph(font, glyph: str) -> bool:
 
 write.font = _cached_font
 write._check_glyph = _cached_check_glyph
-for _font_weight in ("Regular", "Bold", "Light"):
-    write.font(_font_weight)
 
 
 def _validate_cover_url(url: str) -> None:
@@ -160,14 +171,6 @@ def download_cover(url: str, destination: Path) -> None:
         raise UpstreamError("Cover provider returned too many redirects")
     except httpx.HTTPError as exc:
         raise UpstreamError(f"Could not download cover image: {exc}") from exc
-
-
-def _poster_bytes(directory: Path) -> tuple[bytes, str]:
-    generated = list(directory.glob("*.png"))
-    if len(generated) != 1:
-        raise RuntimeError("BeatPrints did not generate exactly one poster")
-    path = generated[0]
-    return path.read_bytes(), path.name
 
 
 def selected_platform_link(
@@ -214,39 +217,19 @@ def selected_platform_link(
     return adapter, str(link)
 
 
-@contextmanager
-def provider_rendering(
-    provider: str | None,
+def scannable_renderer(
     platform_link: tuple[DestinationAdapter, str] | None,
     qr_format: str = "standard",
-):
-    with rendering_lock:
-        original_cover, original_scannable = (
-            beatprints_image.cover,
-            beatprints_image.scannable,
-        )
-        beatprints_image.scannable = empty_scannable
-        if provider is not None:
-            cover_renderer = get_catalog_adapter(provider).cover_renderer
-            if cover_renderer is not None:
-                beatprints_image.cover = cover_renderer
-        if platform_link is not None:
-            adapter, link = platform_link
-            render_code = (
-                adapter.standard_scannable
-                if qr_format == "standard" and adapter.standard_scannable
-                else adapter.scannable
-            )
-            beatprints_image.scannable = render_code(link) or fallback_scannable(
-                adapter.label, link
-            )
-        try:
-            yield
-        finally:
-            beatprints_image.cover, beatprints_image.scannable = (
-                original_cover,
-                original_scannable,
-            )
+) -> Scannable:
+    if platform_link is None:
+        return empty_scannable
+    adapter, link = platform_link
+    render_code = (
+        adapter.standard_scannable
+        if qr_format == "standard" and adapter.standard_scannable
+        else adapter.scannable
+    )
+    return render_code(link) or fallback_scannable(adapter.label, link)
 
 
 def _renderable_lyrics(value: str) -> str:
@@ -417,19 +400,18 @@ def _album_track_layout(tracks: list[str], indexing: bool) -> AlbumTrackLayout:
 
 
 def _render_album_poster(
-    directory: Path,
+    output: Path,
     metadata,
     *,
     indexing: bool,
     accent: bool,
     theme: str,
-    cover_path: Path,
+    cover: Image.Image,
+    scannable: Image.Image,
 ) -> None:
     """Render albums without BeatPrints' destructive track-list organizer."""
 
     color, template = beatprints_image.get_theme(theme)
-    cover = beatprints_image.cover(metadata.cover, str(cover_path))
-    scannable = beatprints_image.scannable(theme)
     track_layout = _album_track_layout(metadata.tracks, indexing)
 
     with Image.open(template) as poster_image:
@@ -454,25 +436,22 @@ def _render_album_poster(
             )
             x += width + track_layout.gap
 
-        poster_image.save(
-            directory / poster_filename(metadata.title, metadata.artists[0])
-        )
+        poster_image.save(output)
 
 
 def _render_track_poster(
-    directory: Path,
+    output: Path,
     metadata,
     *,
     lyrics: str,
     accent: bool,
     theme: str,
-    cover_path: Path,
+    cover: Image.Image,
+    scannable: Image.Image,
 ) -> None:
     """Render tracks with the same reliable metadata template as albums."""
 
     color, template = beatprints_image.get_theme(theme)
-    cover = beatprints_image.cover(metadata.cover, str(cover_path))
-    scannable = beatprints_image.scannable(theme)
 
     with Image.open(template) as poster_image:
         poster_image = poster_image.convert("RGB")
@@ -499,64 +478,90 @@ def _render_track_poster(
             poster.s.LYRICS,
             anchor="lt",
         )
-        poster_image.save(
-            directory / poster_filename(metadata.title, metadata.artists[0])
+        poster_image.save(output)
+
+
+def _render(
+    request: TrackPosterRequest | AlbumPosterRequest,
+    metadata,
+    selected_lyrics: str = "",
+) -> PosterResult | list[PosterImage]:
+    metadata = _prepare_metadata_for_rendering(metadata)
+    provider = request.provider if request.metadata is None else None
+    platform_link = selected_platform_link(
+        request.platform_links,
+        request.qr_platform,
+        provider,
+        getattr(metadata, "link", None),
+        request.destination_region,
+        request.catalog_id,
+        "track" if isinstance(request, TrackPosterRequest) else "album",
+    )
+    cover_renderer = get_catalog_adapter(provider).cover_renderer if provider else None
+    with tempfile.TemporaryDirectory(prefix="beatprints-") as temp:
+        directory = Path(temp)
+        cover_path = directory / "cover"
+        download_cover(metadata.cover, cover_path)
+        cover = (cover_renderer or beatprints_image.cover)(
+            metadata.cover, str(cover_path)
         )
+        render_code = scannable_renderer(platform_link, request.qr_format)
+
+        def render_one(theme: str) -> Path:
+            output = directory / f"{theme}.png"
+            code = render_code(theme)
+            if isinstance(request, TrackPosterRequest):
+                _render_track_poster(
+                    output,
+                    metadata,
+                    lyrics=_renderable_lyrics(selected_lyrics),
+                    accent=request.accent,
+                    theme=theme,
+                    cover=cover,
+                    scannable=code,
+                )
+            else:
+                _render_album_poster(
+                    output,
+                    metadata,
+                    indexing=request.indexing,
+                    accent=request.accent,
+                    theme=theme,
+                    cover=cover,
+                    scannable=code,
+                )
+            return output
+
+        if request.themes is None:
+            path = _render_pool.submit(
+                copy_context().run, render_one, request.theme
+            ).result()
+            filename = Path(poster_filename(metadata.title, metadata.artists[0])).name
+            return PosterResult(path.read_bytes(), filename, {})
+
+        themes = THEMES if request.themes == "all" else request.themes
+        limit = min(request.concurrency or len(themes), settings.max_concurrent_jobs)
+        images = []
+        for group in batched(themes, limit):
+            jobs = [
+                _render_pool.submit(copy_context().run, render_one, theme)
+                for theme in group
+            ]
+            # Finish siblings before a failure can remove their temporary directory.
+            wait(jobs)
+            for theme, job in zip(group, jobs, strict=True):
+                encoded = b64encode(job.result().read_bytes()).decode("ascii")
+                images.append(PosterImage(theme=theme, base64=encoded))
+        return images
 
 
 def render_track(
     request: TrackPosterRequest, metadata, selected_lyrics: str
-) -> PosterResult:
-    metadata = _prepare_metadata_for_rendering(metadata)
-    provider = request.provider if request.metadata is None else None
-    platform_link = selected_platform_link(
-        request.platform_links,
-        request.qr_platform,
-        provider,
-        getattr(metadata, "link", None),
-        request.destination_region,
-        request.catalog_id,
-        "track",
-    )
-    with tempfile.TemporaryDirectory(prefix="beatprints-") as temp:
-        directory, cover_path = Path(temp), Path(temp) / "cover"
-        download_cover(metadata.cover, cover_path)
-        with provider_rendering(provider, platform_link, request.qr_format):
-            _render_track_poster(
-                directory,
-                metadata=metadata,
-                lyrics=_renderable_lyrics(selected_lyrics),
-                accent=request.accent,
-                theme=request.theme,
-                cover_path=cover_path,
-            )
-        content, filename = _poster_bytes(directory)
-        return PosterResult(content, filename, {})
+) -> PosterResult | list[PosterImage]:
+    return _render(request, metadata, selected_lyrics)
 
 
-def render_album(request: AlbumPosterRequest, metadata) -> PosterResult:
-    metadata = _prepare_metadata_for_rendering(metadata)
-    provider = request.provider if request.metadata is None else None
-    platform_link = selected_platform_link(
-        request.platform_links,
-        request.qr_platform,
-        provider,
-        getattr(metadata, "link", None),
-        request.destination_region,
-        request.catalog_id,
-        "album",
-    )
-    with tempfile.TemporaryDirectory(prefix="beatprints-") as temp:
-        directory, cover_path = Path(temp), Path(temp) / "cover"
-        download_cover(metadata.cover, cover_path)
-        with provider_rendering(provider, platform_link, request.qr_format):
-            _render_album_poster(
-                directory,
-                metadata=metadata,
-                indexing=request.indexing,
-                accent=request.accent,
-                theme=request.theme,
-                cover_path=cover_path,
-            )
-        content, filename = _poster_bytes(directory)
-        return PosterResult(content, filename, {})
+def render_album(
+    request: AlbumPosterRequest, metadata
+) -> PosterResult | list[PosterImage]:
+    return _render(request, metadata)

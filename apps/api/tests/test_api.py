@@ -875,6 +875,7 @@ def test_openapi_includes_descriptions_and_request_examples() -> None:
     )
     assert set(track["requestBody"]["content"]["application/json"]["examples"]) == {
         "catalog_no_qr",
+        "batch",
         "spotify_qr_auto",
         "apple_music_qr",
         "qq_music_qr",
@@ -882,10 +883,18 @@ def test_openapi_includes_descriptions_and_request_examples() -> None:
     }
     assert set(album["requestBody"]["content"]["application/json"]["examples"]) == {
         "catalog_no_qr",
+        "batch",
         "spotify_qr_auto",
         "netease_music_qr",
         "custom",
     }
+    for operation in (track, album):
+        assert set(operation["responses"]["200"]["content"]) == {
+            "image/png",
+            "application/json",
+        }
+        examples = operation["requestBody"]["content"]["application/json"]["examples"]
+        assert examples["batch"]["value"]["themes"]
     assert "未提供 `qr_platform` 时不显示" in track["description"]
     assert "未提供 `qr_platform` 时不显示" in album["description"]
     assert "主题色二维码" in track["responses"]["200"]["description"]

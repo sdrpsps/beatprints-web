@@ -26,8 +26,7 @@ def test_platform_uses_requested_format(mode, expected):
         standard_scannable=renderer("standard"),
         scannable=renderer("wechat"),
     )
-    with rendering.provider_rendering(None, (adapter, "https://example.com"), mode):
-        rendering.beatprints_image.scannable("Light")
+    rendering.scannable_renderer((adapter, "https://example.com"), mode)("Light")
     assert seen == [expected]
 
 
@@ -40,8 +39,7 @@ def test_destination_with_native_code_keeps_it_for_both_formats():
 
     adapter = SimpleNamespace(label="Native", standard_scannable=None, scannable=native)
     for mode in ("standard", "wechat"):
-        with rendering.provider_rendering(None, (adapter, "https://example.com"), mode):
-            rendering.beatprints_image.scannable("Light")
+        rendering.scannable_renderer((adapter, "https://example.com"), mode)("Light")
     assert seen == ["native", "native"]
 
 

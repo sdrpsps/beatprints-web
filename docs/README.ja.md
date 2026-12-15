@@ -125,12 +125,11 @@ docker compose up -d --build
 docker compose logs -f beatprints-api
 ```
 
-Nginx、Caddy、Traefik などを使い、コンテナのポート `8000` にリバースプロキシすることを推奨します。`2280 × 3480` の高解像度ポスターの生成には多くのメモリが必要です。1 GB のサーバーでは以下の既定の並行設定を推奨します。
+Nginx、Caddy、Traefik などを使い、コンテナのポート `8000` にリバースプロキシすることを推奨します。
 
-```dotenv
-WEB_CONCURRENCY=1
-MAX_CONCURRENT_JOBS=1
-```
+API は起動時にコンテナの制限を含む CPU、メモリ、ワーカー数からワーカーごとの並列数を自動で決めます。
+1 ワーカー、1 コア、メモリ 1 GiB の場合、同時に 2 枚まで生成できます。以前の設定に
+`MAX_CONCURRENT_JOBS=1` がある場合は削除すると自動設定に切り替わります。
 
 検索対象は英語のホームページ `/` のみです。画面はブラウザの言語を検出し、`/en/`、`/zh-CN/`、`/zh-TW/`、`/ja/`、`/ko/` で言語を指定することもできます。明示的な URL はブラウザ設定より優先されます。各言語 URL は `noindex` とし、正規 URL は英語のホームページを指します。正規 URL、サイトマップ、共有 URL は `https://beatprints.bytespark.app` に固定されています。独自ドメインで検索に掲載する場合は、ビルド前に `apps/web/index.html`、`apps/web/public/robots.txt`、`apps/web/public/sitemap.xml`、`apps/web/tests/seo-regressions.mjs` を更新してください。
 
@@ -149,7 +148,7 @@ MAX_CONCURRENT_JOBS=1
 | `CORS_ORIGINS` | 許可するフロントエンドのオリジン。複数はカンマ区切り | 空欄 |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Spotify 検索と情報取得を有効化 | 空欄 |
 | `METADATA_CACHE_TTL_SECONDS` | メタデータキャッシュの有効期間（秒） | `600` |
-| `MAX_CONCURRENT_JOBS` | ワーカーごとのポスター生成の最大並行数 | `1` |
+| `MAX_CONCURRENT_JOBS` | ワーカーごとのポスター生成の最大並行数 | `auto` |
 
 ## プロジェクト構成
 
@@ -180,7 +179,7 @@ MAX_CONCURRENT_JOBS=1
 
 ## API の概要
 
-成功時に `image/png` を直接返すポスター生成以外の JSON レスポンスは次の形式です。
+すべての JSON レスポンスは次の形式です。
 
 ```json
 {
@@ -201,6 +200,12 @@ GET  /v1/platform-links/{platform}/resolve
 POST /v1/posters/track
 POST /v1/posters/album
 ```
+
+楽曲・アルバムのどちらも `theme`（既定値 `Light`）で PNG を 1 枚返します。一括生成するには、
+`theme` の代わりに `"themes": ["Light", "Nord"]` または `"themes": "all"` を指定します。
+JSON の `data` 配列には指定順または `GET /v1/themes` の順で、各画像の `theme` と PNG の
+`base64` 文字列が入ります。正の整数 `concurrency` でバッチ内の並列数を指定できます。
+上限はワーカーごとの `MAX_CONCURRENT_JOBS`（既定値 `auto`）です。
 
 楽曲ポスターを API で直接リクエストする際、`lyrics` と `lyrics_range` の両方を省略すると、インストゥルメンタル以外の楽曲では既定の歌詞ソースから空でない先頭4行を選びます。利用できる行が4行未満の場合は上流エラーになります。明示した `lyrics` が優先され、`lyrics: ""` は歌詞を表示しません。明示した `lyrics_range` はちょうど4行を選択する必要があります。
 

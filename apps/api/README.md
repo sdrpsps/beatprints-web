@@ -65,7 +65,7 @@ src/beatprints_api/
 共享的 Spotify 和 Apple Music 客户端分别位于 `integrations/spotify_client.py` 和
 `integrations/apple_music_client.py`，不包含注册逻辑。
 
-除成功返回 PNG 的两个海报接口外，所有 JSON 成功及错误响应都采用统一结构：
+所有 JSON 响应（包括批量海报和错误响应）都采用统一结构。
 
 ```json
 {
@@ -113,9 +113,16 @@ git pull
 docker compose up -d --build
 ```
 
-默认只允许一个海报生成任务同时执行。高分辨率图片处理会占用较多内存；确认服务器资源
-充足后，才建议提高 `WEB_CONCURRENCY` 或 `MAX_CONCURRENT_JOBS`。每个 Web 进程有各自的
-并发限制，因此实际最大并发约为两者乘积。
+默认无需设置并发参数。API 启动时读取 CPU 和物理内存，并考虑 Linux 容器的 CPU 配额和
+内存上限。单进程、单核、1 GiB 内存时最多同时渲染两张，512 MiB 时一次一张。
+
+自动模式按每个渲染任务约 448 MiB 估算内存预算，CPU 预算至少为两个名额，以便单核也能
+重叠处理等待和绘图。取两个预算中较小的值，按 `WEB_CONCURRENCY` 均分并向下取整，
+每个进程最少一个、最多四个名额。无法读取内存容量时每进程使用一个名额。
+这是启动时的估算，实际内存消耗会随封面、字体和批量响应大小变化。
+
+`MAX_CONCURRENT_JOBS` 仅用于手动覆盖每进程上限。旧部署若显式设置过该变量，
+删除这行或设为 `auto` 后重启即可启用自动模式。调整容器资源后也需要重启。
 
 歌曲和专辑元数据默认在每个 Web 进程中缓存 600 秒、每类最多 256 条，避免歌词预览与
 海报生成重复请求音乐平台。可使用 `METADATA_CACHE_TTL_SECONDS` 和
@@ -210,6 +217,49 @@ curl -X POST http://localhost:8000/v1/posters/album \
     "indexing": false
   }' \
   --output album.png
+```
+
+### 批量生成指定主题或全部主题
+
+`POST /v1/posters/track` 和 `POST /v1/posters/album` 均支持批量生成。同一批次使用相同的
+来源资料、封面和二维码目标。歌曲只选取一次歌词，专辑启用 `shuffle` 时只打乱一次曲序。
+
+- 单张使用 `theme`（默认 `Light`），直接返回 PNG。
+- 批量时移除 `theme`，传入非空且不重复的 `themes` 数组，或使用 `"themes": "all"`。
+  结果依次按数组顺序或 `GET /v1/themes` 返回的顺序排列。只指定一个主题也返回 JSON。
+- `concurrency` 是可选的批内并发上限，只接受正整数。省略时使用服务端上限。
+  单张和批量请求共享同一进程的渲染名额，传入更大的值也不会超过服务端上限。
+- 主题名区分大小写。重复、未知主题或同时指定 `theme` 和 `themes` 会返回 HTTP 422。
+  任一主题失败时整批返回 JSON 错误，不返回部分图片。
+
+以下请求生成三个主题。将 `themes` 的值改为 `"all"` 即可生成全部主题。
+
+```bash
+curl --fail-with-body http://localhost:8000/v1/posters/track \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $API_KEY" \
+  -d '{
+    "provider": "spotify",
+    "catalog_id": "7lp5evZr7qEDwlv5PS8b6i",
+    "themes": ["Light", "Dark", "Nord"],
+    "lyrics": "",
+    "accent": true
+  }' --output posters.json
+```
+
+成功响应中的 `data` 是数组。每一项包含 `theme` 和 `base64`，后者是完整 PNG 的标准
+Base64 字符串，不含 `data:image/png;base64,` 前缀。可用 Python 将每张图片单独保存。
+
+```python
+import base64
+import json
+from pathlib import Path
+
+response = json.loads(Path("posters.json").read_text(encoding="utf-8"))
+if response["code"] != 0:
+    raise RuntimeError(response["message"])
+for item in response["data"]:
+    Path(f"{item['theme']}.png").write_bytes(base64.b64decode(item["base64"], validate=True))
 ```
 
 ## 3. 直接传完整信息
@@ -366,7 +416,7 @@ Spotify 海报分支会保持封面原有构图和色彩。只有明确提供 `q
 - `POST /v1/posters/track`
 - `POST /v1/posters/album`
 
-两个生成接口成功时直接返回 `image/png`，失败时返回统一 JSON 错误体。每个请求使用独立
+两个生成接口单张成功时返回 `image/png`，批量成功时返回 `application/json`，失败时返回统一 JSON 错误体。每个请求使用独立
 临时目录，响应完成后不会在服务端留下生成图片。远程封面限制为公网 HTTP(S) 地址、
 JPEG/PNG/WebP 格式和 15 MB。
 

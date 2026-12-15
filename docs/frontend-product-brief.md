@@ -202,9 +202,17 @@ Generation is server-side and concurrency-limited. The UI needs an honest pendin
 must prevent accidental duplicate submissions without implying fine-grained progress the API
 does not provide.
 
-Success is raw `image/png`, not the normal JSON envelope. The browser should create an object
+The web UI uses `theme` and receives raw `image/png`. The browser should create an object
 URL for preview and download, then revoke it when replaced or unmounted. The backend does not
 persist generated images after the response.
+
+API callers can instead send `themes` on either poster endpoint, with a nonempty array of
+distinct theme names or `"all"`. Omit `theme` in this mode. The JSON `data` array contains
+`{theme, base64}` entries in request or `GET /v1/themes` order, even for one entry. Each string
+encodes a PNG without a data URL prefix. Optional positive integer `concurrency` limits batch
+renders within the per-worker budget, calculated at startup from CPU, memory and worker count
+unless overridden by `MAX_CONCURRENT_JOBS`. The batch shares the
+same lyrics or shuffled track order. A failure returns one error for the whole request.
 
 Failures use the JSON envelope:
 
@@ -262,7 +270,7 @@ full complexity in the default flow unless product requirements call for manual 
   either user authentication plus a backend-for-frontend/proxy, or an intentionally public API
   deployment with appropriate abuse controls.
 - The API must allow the deployed frontend origin through CORS.
-- JSON endpoints use `{code, data, message}`; poster success responses are PNG.
+- JSON endpoints use `{code, data, message}`; single posters return PNG and batches return JSON.
 - Search and generation depend on external providers and must be treated as fallible network
   operations.
 

@@ -3,12 +3,36 @@
 import random
 import time
 
-from beatprints_api.models.poster import AlbumPosterRequest, TrackPosterRequest
+from pydantic import TypeAdapter
+
+from beatprints_api.models.poster import (
+    AlbumPosterRequest,
+    PosterImage,
+    TrackPosterRequest,
+)
+from beatprints_api.models.response import ApiResponse
 from beatprints_api.services import catalog, lyrics, rendering
+
+
+_batch_response = TypeAdapter(ApiResponse[list[PosterImage]])
 
 
 def _elapsed_ms(started_at: float) -> float:
     return (time.perf_counter() - started_at) * 1000
+
+
+def _poster_result(
+    result: rendering.PosterResult | list[PosterImage], timings: dict[str, float]
+) -> rendering.PosterResult:
+    if isinstance(result, list):
+        # Encode the large response in the worker, outside the event loop.
+        response = ApiResponse[list[PosterImage]](
+            code=0, data=result, message="success"
+        )
+        return rendering.PosterResult(
+            _batch_response.dump_json(response), None, timings
+        )
+    return rendering.PosterResult(result.content, result.filename, timings)
 
 
 def generate_track(request: TrackPosterRequest) -> rendering.PosterResult:
@@ -22,7 +46,7 @@ def generate_track(request: TrackPosterRequest) -> rendering.PosterResult:
     started_at = time.perf_counter()
     result = rendering.render_track(request, metadata, selected_lyrics)
     timings["render"] = _elapsed_ms(started_at)
-    return rendering.PosterResult(result.content, result.filename, timings)
+    return _poster_result(result, timings)
 
 
 def generate_album(request: AlbumPosterRequest) -> rendering.PosterResult:
@@ -35,4 +59,4 @@ def generate_album(request: AlbumPosterRequest) -> rendering.PosterResult:
     started_at = time.perf_counter()
     result = rendering.render_album(request, metadata)
     timings["render"] = _elapsed_ms(started_at)
-    return rendering.PosterResult(result.content, result.filename, timings)
+    return _poster_result(result, timings)

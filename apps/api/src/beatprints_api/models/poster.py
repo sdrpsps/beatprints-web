@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import (
     AnyUrl,
@@ -10,27 +10,33 @@ from pydantic import (
     model_validator,
 )
 
-Theme = Annotated[
-    Literal[
-        "Light",
-        "Dark",
-        "Catppuccin",
-        "Gruvbox",
-        "Nord",
-        "RosePine",
-        "Everforest",
-    ],
-    Field(
-        description="海报配色主题。",
-        examples=["Light"],
-    ),
+Theme = Literal[
+    "Light",
+    "Dark",
+    "Catppuccin",
+    "Gruvbox",
+    "Nord",
+    "RosePine",
+    "Everforest",
 ]
+THEMES = get_args(Theme)
 
 # Source catalogs are runtime-registered integrations.  Keeping these values as
 # strings lets a newly enabled adapter use the unchanged public request schema.
 CatalogProvider = str
 SearchProvider = str
 PosterPlatform = str
+
+
+class PosterImage(BaseModel):
+    theme: Theme = Field(description="此张海报的主题名称。")
+    base64: str = Field(
+        description="PNG 文件的标准 Base64 编码，不含 data URL 前缀。",
+        json_schema_extra={
+            "contentEncoding": "base64",
+            "contentMediaType": "image/png",
+        },
+    )
 
 
 class PosterPlatformLinks(RootModel[dict[str, AnyUrl]]):
@@ -168,6 +174,39 @@ class AlbumMetadataInput(BaseModel):
 class PosterSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    theme: Theme = Field(
+        default="Light", description="单张 PNG 的配色主题。与 themes 互斥。"
+    )
+    themes: (
+        Annotated[
+            list[Theme],
+            Field(
+                min_length=1,
+                max_length=len(THEMES),
+                json_schema_extra={"uniqueItems": True},
+            ),
+        ]
+        | Literal["all"]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "批量生成并在 data 数组中返回 Base64 PNG。按数组顺序生成指定主题，或传 all 使用 /v1/themes "
+            "的全部主题。即使只有一个主题也返回 JSON。不能同时指定 theme。"
+        ),
+        examples=[["Light", "Nord"], "all"],
+    )
+    concurrency: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        description=(
+            "仅用于 themes，限制本次同时渲染的主题数。默认使用服务端自动计算或手动设置的"
+            "上限，实际并发不超过该上限和主题数。"
+        ),
+        examples=[2],
+    )
+
     provider: Annotated[
         CatalogProvider | None,
         Field(
@@ -234,6 +273,19 @@ class PosterSource(BaseModel):
         default="standard",
         description="标准二维码或仅支持微信扫描的微信二维码；Spotify 使用专有码。",
     )
+
+    @model_validator(mode="after")
+    def validate_batch(self) -> "PosterSource":
+        if self.themes is None:
+            if self.concurrency is not None:
+                raise ValueError("concurrency requires themes")
+        elif "theme" in self.model_fields_set:
+            raise ValueError("theme and themes are mutually exclusive")
+        elif isinstance(self.themes, list) and len(set(self.themes)) != len(
+            self.themes
+        ):
+            raise ValueError("themes must not contain duplicates")
+        return self
 
     @model_validator(mode="after")
     def validate_qr_platform_link(self) -> "PosterSource":
@@ -334,7 +386,6 @@ class TrackPosterRequest(PosterSource):
             examples=[True],
         ),
     ] = False
-    theme: Theme = "Light"
 
     @model_validator(mode="after")
     def check_source(self) -> "TrackPosterRequest":
@@ -396,7 +447,6 @@ class AlbumPosterRequest(PosterSource):
             examples=[True],
         ),
     ] = False
-    theme: Theme = "Light"
 
     @model_validator(mode="after")
     def check_source(self) -> "AlbumPosterRequest":

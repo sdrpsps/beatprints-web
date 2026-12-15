@@ -25,6 +25,7 @@ from beatprints_api.models import (
     PlatformMatchOptionsData,
     ThemesData,
 )
+from beatprints_api.models.poster import THEMES
 from beatprints_api.services import catalog as catalog_service
 from beatprints_api.services import matching as matching_service
 
@@ -112,21 +113,10 @@ async def platform_match_options(
     return ApiResponse(code=0, data=result, message="success")
 
 
-THEMES = [
-    "Light",
-    "Dark",
-    "Catppuccin",
-    "Gruvbox",
-    "Nord",
-    "RosePine",
-    "Everforest",
-]
-
-
 @router.get(
     "/themes",
     summary="获取海报主题",
-    description="返回歌曲和专辑海报都支持的主题名称。",
+    description='按批量生成 themes="all" 的顺序返回歌曲和专辑海报都支持的主题名称。',
     response_model=ApiResponse[ThemesData],
     responses={401: ERROR_RESPONSES[401]},
 )

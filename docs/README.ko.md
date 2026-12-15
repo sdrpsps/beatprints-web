@@ -125,12 +125,11 @@ docker compose up -d --build
 docker compose logs -f beatprints-api
 ```
 
-Nginx, Caddy 또는 Traefik을 컨테이너의 `8000` 포트로 연결하는 리버스 프록시로 사용하는 것을 권장합니다. `2280 × 3480` 고해상도 포스터 생성에는 메모리가 많이 필요합니다. 메모리 1 GB 서버에서는 다음 기본 동시 실행 설정을 유지하세요.
+Nginx, Caddy 또는 Traefik을 컨테이너의 `8000` 포트로 연결하는 리버스 프록시로 사용하는 것을 권장합니다.
 
-```dotenv
-WEB_CONCURRENCY=1
-MAX_CONCURRENT_JOBS=1
-```
+API는 시작할 때 컨테이너 제한을 포함한 CPU, 메모리, 워커 수에 따라 워커별 동시 생성 수를 자동으로 정합니다.
+워커 1개, CPU 1코어, 메모리 1 GiB에서는 최대 2장을 동시에 생성합니다. 기존 설정에서
+`MAX_CONCURRENT_JOBS=1`을 삭제하면 자동 모드가 적용됩니다.
 
 검색 엔진에 등록되는 페이지는 영어 홈페이지 `/`뿐입니다. 화면은 브라우저 언어를 감지하며 `/en/`, `/zh-CN/`, `/zh-TW/`, `/ja/`, `/ko/` 주소로 언어를 지정할 수도 있습니다. 명시적인 언어 주소가 브라우저 설정보다 우선합니다. 각 언어 주소는 `noindex`이며 정규 URL은 영어 홈페이지를 가리킵니다. 정규 URL, 사이트맵, 공유 URL은 `https://beatprints.bytespark.app`으로 고정되어 있습니다. 자체 배포 도메인을 검색에 등록하려면 빌드 전에 `apps/web/index.html`, `apps/web/public/robots.txt`, `apps/web/public/sitemap.xml`, `apps/web/tests/seo-regressions.mjs`를 함께 수정하세요.
 
@@ -149,7 +148,7 @@ MAX_CONCURRENT_JOBS=1
 | `CORS_ORIGINS` | 허용할 프론트엔드 출처, 여러 값은 쉼표로 구분 | 비어 있음 |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Spotify 검색과 정보 조회 활성화 | 비어 있음 |
 | `METADATA_CACHE_TTL_SECONDS` | 메타데이터 캐시 유효 시간(초) | `600` |
-| `MAX_CONCURRENT_JOBS` | 워커당 동시 포스터 생성 작업 수 | `1` |
+| `MAX_CONCURRENT_JOBS` | 워커당 동시 포스터 생성 작업 수 | `auto` |
 
 ## 프로젝트 구조
 
@@ -180,7 +179,7 @@ MAX_CONCURRENT_JOBS=1
 
 ## API 개요
 
-포스터 생성 성공 시 `image/png`를 직접 반환하는 경우를 제외하고, JSON 응답은 다음 형식입니다.
+모든 JSON 응답은 다음 형식을 따릅니다.
 
 ```json
 {
@@ -201,6 +200,12 @@ GET  /v1/platform-links/{platform}/resolve
 POST /v1/posters/track
 POST /v1/posters/album
 ```
+
+곡과 앨범 모두 `theme`(기본값 `Light`)를 사용하면 PNG 한 장을 반환합니다. 일괄 생성하려면
+`theme` 대신 `"themes": ["Light", "Nord"]` 또는 `"themes": "all"`을 지정하세요.
+JSON의 `data` 배열에는 요청 순서 또는 `GET /v1/themes` 순서대로 각 이미지의 `theme`과
+PNG의 `base64` 문자열이 들어 있습니다. 양의 정수 `concurrency`로 일괄 요청의 병렬 처리 수를
+제한할 수 있으며, 워커당 상한은 `MAX_CONCURRENT_JOBS`(기본값 `auto`)입니다.
 
 곡 포스터를 API로 직접 요청할 때 `lyrics`와 `lyrics_range`를 모두 생략하면, 연주곡이 아닌 경우 기본 가사 소스의 비어 있지 않은 첫 네 줄을 선택합니다. 사용 가능한 가사가 네 줄 미만이면 업스트림 오류가 반환됩니다. 명시한 `lyrics`가 우선하며 `lyrics: ""`는 가사를 표시하지 않습니다. 명시한 `lyrics_range`는 정확히 네 줄을 선택해야 합니다.
 
