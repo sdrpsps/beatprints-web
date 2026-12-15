@@ -207,12 +207,18 @@ URL for preview and download, then revoke it when replaced or unmounted. The bac
 persist generated images after the response.
 
 API callers can instead send `themes` on either poster endpoint, with a nonempty array of
-distinct theme names or `"all"`. Omit `theme` in this mode. The JSON `data` array contains
+distinct theme names or `"all"`. Omit `theme` in this mode. By default the JSON `data` array contains
 `{theme, base64}` entries in request or `GET /v1/themes` order, even for one entry. Each string
 encodes a PNG without a data URL prefix. Optional positive integer `concurrency` limits batch
 renders within the per-worker budget, calculated at startup from CPU, memory and worker count
 unless overridden by `MAX_CONCURRENT_JOBS`. The batch shares the
-same lyrics or shuffled track order. A failure returns one error for the whole request.
+same lyrics or shuffled track order. By default a failure returns one error for the whole request.
+
+For incremental API delivery, add `"stream": true` alongside `themes`. After shared setup,
+the response is `application/x-ndjson`, one JSON envelope per theme in completion order.
+Read complete UTF-8 lines across network chunks. For `code=0`, use `data.theme` and decode
+`data.base64` immediately. A nonzero code identifies a failed `data.theme` with a `message`.
+Continue reading for other themes. Errors during shared setup retain their HTTP status and JSON body.
 
 Failures use the JSON envelope:
 
@@ -270,7 +276,7 @@ full complexity in the default flow unless product requirements call for manual 
   either user authentication plus a backend-for-frontend/proxy, or an intentionally public API
   deployment with appropriate abuse controls.
 - The API must allow the deployed frontend origin through CORS.
-- JSON endpoints use `{code, data, message}`; single posters return PNG and batches return JSON.
+- JSON endpoints use `{code, data, message}`; single posters return PNG and batches return JSON or opt-in NDJSON.
 - Search and generation depend on external providers and must be treated as fallible network
   operations.
 

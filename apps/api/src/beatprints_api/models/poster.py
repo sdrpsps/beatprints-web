@@ -191,10 +191,18 @@ class PosterSource(BaseModel):
     ) = Field(
         default=None,
         description=(
-            "批量生成并在 data 数组中返回 Base64 PNG。按数组顺序生成指定主题，或传 all 使用 /v1/themes "
-            "的全部主题。即使只有一个主题也返回 JSON。不能同时指定 theme。"
+            "批量生成指定主题，或传 all 使用 /v1/themes 的全部主题。默认按指定顺序返回 "
+            "Base64 PNG 数组，即使只有一个主题。不能同时指定 theme。"
         ),
         examples=[["Light", "Nord"], "all"],
+    )
+    stream: bool = Field(
+        default=False,
+        strict=True,
+        description=(
+            "与 themes 一起使用。设为 true 时按完成顺序逐行返回 NDJSON，"
+            "每个主题一行，单个主题失败后继续生成其他主题。"
+        ),
     )
     concurrency: int | None = Field(
         default=None,
@@ -277,6 +285,8 @@ class PosterSource(BaseModel):
     @model_validator(mode="after")
     def validate_batch(self) -> "PosterSource":
         if self.themes is None:
+            if self.stream:
+                raise ValueError("stream requires themes")
             if self.concurrency is not None:
                 raise ValueError("concurrency requires themes")
         elif "theme" in self.model_fields_set:

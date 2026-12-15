@@ -6,12 +6,14 @@ import socket
 import tempfile
 import threading
 from base64 import b64encode
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections.abc import Callable, Generator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import batched
 from pathlib import Path
+from queue import SimpleQueue
 from urllib.parse import urljoin, urlparse
 
 import httpcore
@@ -38,6 +40,7 @@ from beatprints_api.models.poster import (
     AlbumPosterRequest,
     PosterImage,
     PosterPlatformLinks,
+    Theme,
     TrackPosterRequest,
 )
 from beatprints_api.palette import extract_palette
@@ -481,11 +484,12 @@ def _render_track_poster(
         poster_image.save(output)
 
 
-def _render(
+@contextmanager
+def _renderer(
     request: TrackPosterRequest | AlbumPosterRequest,
     metadata,
     selected_lyrics: str = "",
-) -> PosterResult | list[PosterImage]:
+) -> Generator[Callable[[str], Path]]:
     metadata = _prepare_metadata_for_rendering(metadata)
     provider = request.provider if request.metadata is None else None
     platform_link = selected_platform_link(
@@ -532,27 +536,74 @@ def _render(
                 )
             return output
 
-        if request.themes is None:
+        yield render_one
+
+
+def render_batch(
+    request: TrackPosterRequest | AlbumPosterRequest,
+    metadata,
+    selected_lyrics: str = "",
+) -> Generator[tuple[Theme, Future[PosterImage]]]:
+    """Yield completed jobs in finish order, keeping at most limit jobs in flight."""
+    assert request.themes is not None
+    themes = THEMES if request.themes == "all" else request.themes
+    remaining = iter(themes)
+    limit = min(
+        request.concurrency or len(themes), len(themes), settings.max_concurrent_jobs
+    )
+    completed = SimpleQueue[Theme]()
+    pending: dict[Theme, Future[PosterImage]] = {}
+
+    with _renderer(request, metadata, selected_lyrics) as render_one:
+
+        def render_image(theme: Theme) -> PosterImage:
+            path = render_one(theme)
+            return PosterImage(
+                theme=theme, base64=b64encode(path.read_bytes()).decode("ascii")
+            )
+
+        def submit(theme: Theme) -> None:
+            job = _render_pool.submit(copy_context().run, render_image, theme)
+            pending[theme] = job
+            job.add_done_callback(lambda _: completed.put(theme))
+
+        try:
+            for _ in range(limit):
+                submit(next(remaining))
+            while pending:
+                theme = completed.get()
+                job = pending.pop(theme)
+                if not request.stream and job.exception() is not None:
+                    job.result()
+                if following := next(remaining, None):
+                    submit(following)
+                yield theme, job
+        finally:
+            # A disconnected stream may still have workers writing into this directory.
+            running = []
+            for job in pending.values():
+                if not job.cancel():
+                    running.append(job)
+            wait(running)
+
+
+def _render(
+    request: TrackPosterRequest | AlbumPosterRequest,
+    metadata,
+    selected_lyrics: str = "",
+) -> PosterResult | list[PosterImage]:
+    if request.themes is None:
+        with _renderer(request, metadata, selected_lyrics) as render_one:
             path = _render_pool.submit(
                 copy_context().run, render_one, request.theme
             ).result()
             filename = Path(poster_filename(metadata.title, metadata.artists[0])).name
             return PosterResult(path.read_bytes(), filename, {})
 
-        themes = THEMES if request.themes == "all" else request.themes
-        limit = min(request.concurrency or len(themes), settings.max_concurrent_jobs)
-        images = []
-        for group in batched(themes, limit):
-            jobs = [
-                _render_pool.submit(copy_context().run, render_one, theme)
-                for theme in group
-            ]
-            # Finish siblings before a failure can remove their temporary directory.
-            wait(jobs)
-            for theme, job in zip(group, jobs, strict=True):
-                encoded = b64encode(job.result().read_bytes()).decode("ascii")
-                images.append(PosterImage(theme=theme, base64=encoded))
-        return images
+    themes = THEMES if request.themes == "all" else request.themes
+    with closing(render_batch(request, metadata, selected_lyrics)) as jobs:
+        images = {theme: job.result() for theme, job in jobs}
+    return [images[theme] for theme in themes]
 
 
 def render_track(
